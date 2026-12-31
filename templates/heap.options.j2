@@ -1,0 +1,11 @@
+## {{ ansible_managed }}
+## JVM heap for elasticsearch, applied through the officially supported
+## jvm.options.d drop-in directory. The packaged /etc/elasticsearch/jvm.options
+## stays intact (the legacy role overwrote it with 7.x-era CMS GC flags,
+## which the bundled JDK no longer accepts).
+
+# Xms represents the initial size of total heap space
+# Xmx represents the maximum size of total heap space
+
+-Xms{{ elasticsearch_heap_size_min }}
+-Xmx{{ elasticsearch_heap_size_max }}

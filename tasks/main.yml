@@ -1,4 +1,21 @@
 ---
-# tasks file for sa_elastic_search
+# main tasks for sa_elastic_search
 
-  - include: tasks_elastic_search.yml
+- name: Elasticsearch | Fail fast on unsupported musl platforms
+  ansible.builtin.fail:
+    msg: >-
+      Alpine/musl is not supported: elastic.co publishes deb/rpm/tar/docker
+      artifacts only (no musl/apk packages), and the JDK bundled inside the
+      package is glibc-linked. Supported families: Debian (apt) and RedHat
+      (dnf). See README migration notes for the drop evidence.
+  when: ansible_os_family == 'Alpine'
+
+- name: Elasticsearch | Detect init system
+  ansible.builtin.include_tasks: detect_init_system.yml
+  tags:
+    - elasticsearch
+
+- name: Elasticsearch | Wire repository and install
+  ansible.builtin.include_tasks: tasks_elastic_search.yml
+  tags:
+    - elasticsearch
