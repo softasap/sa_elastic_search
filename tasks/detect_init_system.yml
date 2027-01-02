@@ -1,0 +1,18 @@
+---
+# The legacy role probed /sbin/init --version, systemctl and init.d with a
+# bash shell to detect upstart/systemd/sysv-init. Every platform supported
+# by the modern elastic.co packages (Ubuntu 24.04, Debian 13, EL 9, the
+# systemd-enabled docker containers) runs systemd and the deb/rpm ship
+# systemd units only — the same decision now comes from the
+# ansible_service_mgr fact, with a hard assert so an exotic target fails
+# loudly instead of half-configuring.
+- name: Elasticsearch | Assert systemd is the service manager
+  ansible.builtin.assert:
+    that:
+      - ansible_service_mgr == 'systemd'
+    fail_msg: >-
+      elasticsearch deb/rpm packages ship systemd units only; this host
+      reports ansible_service_mgr={{ ansible_service_mgr }}. The legacy
+      upstart/sysv-init detection has no modern equivalent — see the README
+      migration notes.
+    success_msg: "init system: systemd ({{ ansible_service_mgr }})"

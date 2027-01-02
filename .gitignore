@@ -21,3 +21,5 @@ roles/**/.ansible-lint
 *.tar.gz
 *.tgz
 .venv
+.python-version
+.ansible

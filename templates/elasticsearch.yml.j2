@@ -1,0 +1,26 @@
+## {{ ansible_managed }}
+## Managed by sa_elastic_search — the role owns this file (the package's
+## factory default is replaced). Settings the role does not manage stay at
+## their Elasticsearch defaults.
+
+cluster.name: {{ elasticsearch_cluster_name }}
+node.name: {{ elasticsearch_node_name }}
+
+# Package defaults (the shipped elasticsearch.yml carries exactly these two
+# active lines alongside commented examples) — keep them or the node falls
+# back to /usr/share/elasticsearch/{data,logs}, which is not writable.
+path.data: /var/lib/elasticsearch
+path.logs: /var/log/elasticsearch
+
+network.host: {{ elasticsearch_network_host }}
+http.port: {{ elasticsearch_http_port }}
+
+# Single-node lab matrix: keeps ES in development mode — bootstrap checks
+# (vm.max_map_count et al.) are not enforced and no discovery wiring is
+# required. Production clusters must replace this (see README).
+discovery.type: single-node
+
+# Lab default false: plain http://:9200, no TLS, no auth. true: ES
+# auto-configuration generates the CA, node certificates and the `elastic`
+# user password on first start (see README "Security" for production).
+xpack.security.enabled: {{ elasticsearch_security_enabled }}

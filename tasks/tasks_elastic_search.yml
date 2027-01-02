@@ -1,63 +1,270 @@
 ---
-# https://www.elastic.co/guide/en/elasticsearch/reference/current/deb.html#deb-repo
-  - name: ElasticSearch | Dependencies
-    apt:
-      name:
-        - apt-transport-https
-        - gnupg2
-      state: present
-    become: yes
-    tags:
-     - elasticsearch
+# Official elastic.co package repositories (deb + rpm), family-tracked.
+# Legacy wiring was apt-only: apt_key (deprecated upstream) + a classic
+# apt_repository one-liner. Modern wiring: signed-by keyring
+# (get_url + gpg --dearmor) + deb822_repository on Debian; rpm_key +
+# yum_repository on EL. The signing key is unchanged since 2013
+# (D27D666CD88E42B4, no expiry — probed 2026-12-31), so no re-issued-key
+# handling is required. apt-transport-https is dropped: https transport is
+# built into apt >= 1.5.
 
-  - name: ElasticSearch | apt key
-    apt_key:
-      url: https://artifacts.elastic.co/GPG-KEY-elasticsearch
-      state: present
+- name: Elasticsearch | Install from official repository (Debian-based systems)
+  when: ansible_os_family == 'Debian'
+  block:
 
-  - name: ElasticSearch | apt repo
-    apt_repository:
-      repo: "deb https://artifacts.elastic.co/packages/{{ elasticsearch_family }}/apt stable main"
-      state: present
-      update_cache: true
+    - name: Elasticsearch | Install repo prerequisites (apt)
+      # python3-debian backs deb822_repository; gnupg dearmors the key.
+      ansible.builtin.package:
+        name:
+          - gnupg
+          - ca-certificates
+          - python3-debian
+        state: present
+      retries: 3
+      delay: 15
+      register: result
+      until: result is not failed
+      become: true
+      tags:
+        - elasticsearch
 
-  - name: ElasticSearch | install
-    package:
-      name: elasticsearch
-      state: present
-    when: elasticsearch_version is not defined
-    become: yes
-    tags:
-     - elasticsearch
+    - name: Elasticsearch | Ensure apt keyrings directory exists
+      ansible.builtin.file:
+        path: /etc/apt/keyrings
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      become: true
+      tags:
+        - elasticsearch
 
-  - name: ElasticSearch | install version
-    package:
-      name: "elasticsearch={{ elasticsearch_version }}"
-      state: present
-    when: elasticsearch_version is defined
-    become: yes
-    tags:
-     - elasticsearch
+    - name: Elasticsearch | Fetch elastic signing key
+      ansible.builtin.get_url:
+        url: https://artifacts.elastic.co/GPG-KEY-elasticsearch
+        dest: /tmp/elastic.gpg.key
+        mode: "0644"
+      retries: 3
+      delay: 15
+      register: result
+      until: result is not failed
+      become: true
+      tags:
+        - elasticsearch
 
-  - name: ElasticSearch | configure
-    template:
-      src: "{{ item }}.j2"
-      dest: /etc/elasticsearch/{{ item }}
-      owner: root
-      group: elasticsearch
-      mode: 0660
-    with_items:
-      - jvm.options
-    become: yes
-    tags:
-     - elasticsearch
+    - name: Elasticsearch | Dearmor elastic signing key into keyring
+      ansible.builtin.command:
+        cmd: gpg --dearmor --yes -o /etc/apt/keyrings/elastic-archive-keyring.gpg /tmp/elastic.gpg.key
+        creates: /etc/apt/keyrings/elastic-archive-keyring.gpg
+      become: true
+      tags:
+        - elasticsearch
 
-  - name: ElasticSearch | force restart.
-    service:
-      name: elasticsearch
-      state: restarted
-      enabled: yes
-    when: docker_test is not defined
-    become: yes
-    tags:
-     - elasticserch
+    - name: Elasticsearch | Add official apt repository
+      ansible.builtin.deb822_repository:
+        name: elastic-{{ elasticsearch_family | replace('.', '-') }}
+        types:
+          - deb
+        uris:
+          - "https://artifacts.elastic.co/packages/{{ elasticsearch_family }}/apt"
+        suites:
+          - stable
+        components:
+          - main
+        signed_by: /etc/apt/keyrings/elastic-archive-keyring.gpg
+        state: present
+        enabled: true
+      become: true
+      tags:
+        - elasticsearch
+
+    - name: Elasticsearch | Install (apt, unpinned = newest of the family)
+      # unconditional update_cache: the repo was just added above, and
+      # cache_valid_time would (correctly) skip a refresh that pre_task
+      # already did BEFORE this repo existed -> "No package elasticsearch".
+      # state latest tracks the family's newest patch (nginx.org pattern).
+      ansible.builtin.apt:
+        update_cache: true
+        state: "{{ elasticsearch_package_state }}"
+        name: elasticsearch
+      retries: 3
+      delay: 15
+      register: result
+      until: result is not failed
+      become: true
+      notify: Elasticsearch | Restart elasticsearch
+      when: elasticsearch_version is not defined
+      tags:
+        - elasticsearch
+
+    - name: Elasticsearch | Install (apt, exact version pin)
+      ansible.builtin.apt:
+        update_cache: true
+        state: present
+        name: "elasticsearch={{ elasticsearch_version }}"
+      retries: 3
+      delay: 15
+      register: result
+      until: result is not failed
+      become: true
+      notify: Elasticsearch | Restart elasticsearch
+      when: elasticsearch_version is defined
+      tags:
+        - elasticsearch
+
+- name: Elasticsearch | Install from official repository (RPM-based systems)
+  when: ansible_os_family == 'RedHat'
+  block:
+
+    - name: Elasticsearch | Import elastic rpm signing key
+      ansible.builtin.rpm_key:
+        key: https://artifacts.elastic.co/GPG-KEY-elasticsearch
+        state: present
+      retries: 3
+      delay: 15
+      register: result
+      until: result is not failed
+      become: true
+      tags:
+        - elasticsearch
+
+    - name: Elasticsearch | Add official yum repository
+      ansible.builtin.yum_repository:
+        name: "elastic{{ elasticsearch_family | split('.') | first }}"
+        description: "Elasticsearch repository for {{ elasticsearch_family }} packages"
+        baseurl: "https://artifacts.elastic.co/packages/{{ elasticsearch_family }}/yum"
+        gpgcheck: true
+        gpgkey: https://artifacts.elastic.co/GPG-KEY-elasticsearch
+        enabled: true
+        state: present
+      become: true
+      tags:
+        - elasticsearch
+
+    - name: Elasticsearch | Install (dnf, unpinned = newest of the family)
+      ansible.builtin.package:
+        name: elasticsearch
+        state: "{{ elasticsearch_package_state }}"
+      retries: 3
+      delay: 15
+      register: result
+      until: result is not failed
+      become: true
+      notify: Elasticsearch | Restart elasticsearch
+      when: elasticsearch_version is not defined
+      tags:
+        - elasticsearch
+
+    - name: Elasticsearch | Install (dnf, exact version pin)
+      ansible.builtin.package:
+        name: "elasticsearch-{{ elasticsearch_version }}"
+        state: present
+      retries: 3
+      delay: 15
+      register: result
+      until: result is not failed
+      become: true
+      notify: Elasticsearch | Restart elasticsearch
+      when: elasticsearch_version is defined
+      tags:
+        - elasticsearch
+
+- name: Elasticsearch | Configure
+  block:
+
+    - name: Elasticsearch | Inspect the package keystore
+      # deb/rpm postinst runs node security auto-configuration at install
+      # time (TLS certs + keystore secure passwords) unless security was
+      # already disabled in the config it finds at install; the role writes
+      # its config AFTER the package lands, so the auto-config state needs
+      # handling on every converge.
+      ansible.builtin.command: /usr/share/elasticsearch/bin/elasticsearch-keystore list
+      register: keystore_list
+      changed_when: false
+      failed_when: false
+      become: true
+      tags:
+        - elasticsearch
+
+    - name: Elasticsearch | Reset package security auto-configuration (security disabled)
+      # with xpack security disabled the keystore must exist but must NOT
+      # carry the transport/http TLS secure passwords the auto-configuration
+      # stored ("invalid configuration for xpack.security.transport.ssl" on
+      # boot). ES requires the keystore file itself (a missing one is
+      # re-created by the service user, which fails on the root-owned
+      # config dir), so the reset swaps the populated keystore for a fresh
+      # empty one. Idempotent: skipped once the keystore is clean.
+      ansible.builtin.shell: |
+        rm -f /etc/elasticsearch/elasticsearch.keystore
+        /usr/share/elasticsearch/bin/elasticsearch-keystore create
+        chown root:elasticsearch /etc/elasticsearch/elasticsearch.keystore
+        chmod 660 /etc/elasticsearch/elasticsearch.keystore
+      become: true
+      changed_when: true
+      when:
+        - not elasticsearch_security_enabled
+        - (keystore_list.rc != 0) or (keystore_list.stdout is search('xpack\.security\.(transport|http)\.ssl'))
+      tags:
+        - elasticsearch
+
+    - name: Elasticsearch | Render elasticsearch.yml
+      # legacy role only templated jvm.options; the modern package needs
+      # explicit single-node/security config for the lab matrix, so the
+      # role now owns elasticsearch.yml as well.
+      ansible.builtin.template:
+        src: elasticsearch.yml.j2
+        dest: /etc/elasticsearch/elasticsearch.yml
+        owner: root
+        group: elasticsearch
+        mode: "0660"
+      become: true
+      notify: Elasticsearch | Restart elasticsearch
+      tags:
+        - elasticsearch
+
+    - name: Elasticsearch | Ensure jvm.options.d drop-in directory exists
+      ansible.builtin.file:
+        path: /etc/elasticsearch/jvm.options.d
+        state: directory
+        owner: root
+        group: elasticsearch
+        mode: "0750"
+      become: true
+      tags:
+        - elasticsearch
+
+    - name: Elasticsearch | Render JVM heap drop-in
+      # The legacy role overwrote the whole /etc/elasticsearch/jvm.options
+      # with 7.x-era flags (CMS GC — removed from the bundled JDK). The
+      # packaged file stays intact now; heap goes into the officially
+      # supported jvm.options.d drop-in.
+      ansible.builtin.template:
+        src: heap.options.j2
+        dest: /etc/elasticsearch/jvm.options.d/heap.options
+        owner: root
+        group: elasticsearch
+        mode: "0660"
+      become: true
+      notify: Elasticsearch | Restart elasticsearch
+      tags:
+        - elasticsearch
+
+    - name: Elasticsearch | Apply pending config restarts
+      ansible.builtin.meta: flush_handlers
+
+    - name: Elasticsearch | Ensure service is enabled and started
+      ansible.builtin.service:
+        name: elasticsearch
+        state: started
+        enabled: true
+      become: true
+      tags:
+        - elasticsearch
+
+    - name: Elasticsearch | Wait for the HTTP endpoint
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ elasticsearch_http_port }}"
+        timeout: 300
+      tags:
+        - elasticsearch

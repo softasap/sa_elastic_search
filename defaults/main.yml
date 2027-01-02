@@ -1,7 +1,42 @@
 ---
-# defaults file for sa_elastic_search
+# Elasticsearch release family tracked from the official elastic.co package
+# repositories. Legacy default was the EOL 7.x; 8.x is in maintenance
+# (apt suite publishes up to 8.19.27), 9.x is the current stable line
+# (apt suite publishes up to 9.6.0 — probed live 2026-12-31, no 10.x suite
+# exists yet). Installing the `elasticsearch` package unpinned resolves to
+# the newest patch of the family, nginx.org-style repo tracking.
+elasticsearch_family: '9.x'
 
-elasticsearch_family: '7.x'
+# Optional exact package pin (apt: elasticsearch=<version>,
+# yum: elasticsearch-<version>). Undefined by default — the repository
+# resolves to the newest package published for {{ elasticsearch_family }}.
+# elasticsearch_version: 9.6.0
 
+# Package install strategy: latest keeps the newest patch of the family
+# flowing on re-runs; set to present to install without upgrading.
+elasticsearch_package_state: latest
+
+# Cluster identity and network. The legacy role never templated
+# elasticsearch.yml (package defaults: loopback bind, generic cluster
+# name); the modernized role manages it explicitly for the single-node
+# lab matrix. discovery.type=single-node keeps ES in development mode,
+# so bootstrap checks (vm.max_map_count et al.) are not enforced.
+elasticsearch_cluster_name: elasticsearch
+elasticsearch_node_name: "{{ ansible_hostname }}"
+elasticsearch_network_host: 0.0.0.0
+elasticsearch_http_port: 9200
+
+# Lab-pragmatic security default: the single-node matrix runs with xpack
+# security DISABLED — plain http on {{ elasticsearch_http_port }}, no TLS,
+# no auth. Set to true for ES auto-configuration (TLS + generated elastic
+# user credentials on first start); see README "Security" for the
+# production guidance.
+elasticsearch_security_enabled: false
+
+# JVM heap. The bundled JDK ships inside the package since 7.x — no
+# external java role or package is needed anymore. Elasticsearch
+# recommends min == max to avoid heap-resize churn (legacy default
+# 1g/2g equalized to 1g/1g); both variables are kept for the legacy
+# min/max semantics.
 elasticsearch_heap_size_min: 1g
-elasticsearch_heap_size_max: 2g
+elasticsearch_heap_size_max: 1g

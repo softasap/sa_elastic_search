@@ -1,0 +1,12 @@
+---
+# handlers file for sa_elastic_search
+- name: Elasticsearch | Restart elasticsearch
+  ansible.builtin.service:
+    name: elasticsearch
+    state: restarted
+    enabled: true
+  become: true
+  # The docker scenario runs real systemd (safe cgroup-v2 recipe), so the
+  # restart executes everywhere; the legacy docker_test skip is gone.
+  tags:
+    - elasticsearch
