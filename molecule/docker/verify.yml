@@ -1,0 +1,175 @@
+---
+# Verify sa_elastic_search (docker scenario). The geerlingguy containers run
+# REAL systemd under the safe cgroup-v2 recipe, so the full GOLD round-trip
+# (index -> search -> restart -> search) executes here too — same shape as
+# the default scenario, without cloud-image specific concerns.
+- name: Verify sa_elastic_search installation (docker)
+  hosts: all
+  gather_facts: true
+  become: true
+
+  pre_tasks:
+    - name: Verify | Load role defaults for the family/tracking vars
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../../defaults/main.yml"
+
+    - name: Verify | Display expectations
+      ansible.builtin.debug:
+        msg: "expecting elasticsearch {{ elasticsearch_family }} (newest of family) on {{ ansible_distribution }} {{ ansible_distribution_version }} ({{ ansible_os_family }}, {{ ansible_service_mgr }})"
+
+  tasks:
+    - name: Verify | Collect package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Verify | Assert elasticsearch package present with family version
+      ansible.builtin.assert:
+        that:
+          - "'elasticsearch' in ansible_facts.packages"
+          - "ansible_facts.packages['elasticsearch'][0].version is match(elasticsearch_family.split('.')[0] ~ '\\.')"
+        fail_msg: "elasticsearch package missing or outside the {{ elasticsearch_family }} family: {{ ansible_facts.packages.get('elasticsearch', 'absent') }}"
+        success_msg: "elasticsearch {{ ansible_facts.packages['elasticsearch'][0].version }} installed (family {{ elasticsearch_family }})"
+
+    - name: Verify | Report installed version
+      ansible.builtin.debug:
+        msg: "installed elasticsearch {{ ansible_facts.packages['elasticsearch'][0].version }}"
+
+    - name: Verify | Stat config layout paths
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: es_layout
+      loop:
+        - /etc/elasticsearch/elasticsearch.yml
+        - /etc/elasticsearch/jvm.options
+        - /etc/elasticsearch/jvm.options.d/heap.options
+
+    - name: Verify | Assert layout exists
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+        fail_msg: "{{ item.item }} is missing"
+        success_msg: "{{ item.item }} exists"
+      loop: "{{ es_layout.results }}"
+
+    - name: Verify | Slurp the heap drop-in
+      ansible.builtin.slurp:
+        src: /etc/elasticsearch/jvm.options.d/heap.options
+      register: heap_dropin
+
+    - name: Verify | Assert heap drop-in carries the managed heap
+      vars:
+        heap_content: "{{ heap_dropin.content | b64decode }}"
+      ansible.builtin.assert:
+        that:
+          - "'-Xms' ~ elasticsearch_heap_size_min in heap_content"
+          - "'-Xmx' ~ elasticsearch_heap_size_max in heap_content"
+        fail_msg: "heap drop-in does not carry -Xms{{ elasticsearch_heap_size_min }}/-Xmx{{ elasticsearch_heap_size_max }}"
+        success_msg: "heap drop-in carries -Xms{{ elasticsearch_heap_size_min }}/-Xmx{{ elasticsearch_heap_size_max }}"
+
+    - name: Verify | Collect service facts
+      ansible.builtin.service_facts:
+
+    - name: Verify | Assert elasticsearch service enabled
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.services['elasticsearch.service'].status == 'enabled'
+        fail_msg: "elasticsearch.service is not enabled"
+        success_msg: "elasticsearch.service is enabled"
+
+    - name: Verify | Assert elasticsearch service running
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.services['elasticsearch.service'].state == 'running'
+        fail_msg: "elasticsearch.service is not running"
+        success_msg: "elasticsearch.service is running"
+
+    - name: Verify | HTTP liveness on the root endpoint
+      # the port only opens when the node finished starting; ride out a
+      # slow first boot with retries
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ elasticsearch_http_port }}/"
+        status_code: 200
+      register: es_root
+      retries: 12
+      delay: 10
+      until: es_root.status == 200
+
+    - name: Verify | Assert cluster identity and version over HTTP
+      ansible.builtin.assert:
+        that:
+          - es_root.json.cluster_name is defined
+          - es_root.json.version.number is match(elasticsearch_family.split('.')[0] ~ '\\.')
+        fail_msg: "unexpected cluster info: {{ es_root.json | default(es_root) }}"
+        success_msg: "cluster {{ es_root.json.cluster_name }} runs elasticsearch {{ es_root.json.version.number }}"
+
+    # ---- GOLD round-trip: index -> search -> restart -> search ----
+
+    - name: Verify | GOLD | Unique searchable payload for this host
+      ansible.builtin.set_fact:
+        gold_token: "esgold{{ 100000000 | random }}"
+
+    - name: Verify | GOLD | Index a document with the control payload
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ elasticsearch_http_port }}/goldidx/_doc/gold-1?refresh=true"
+        method: PUT
+        body_format: json
+        body:
+          gold_payload: "{{ gold_token }}"
+          gold_provenance: "sa_elastic_search GOLD acceptance"
+        status_code: [200, 201]
+      register: gold_index
+
+    - name: Verify | GOLD | Assert indexing succeeded
+      ansible.builtin.assert:
+        that:
+          - gold_index.status in [200, 201]
+          - gold_index.json.result in ['created', 'updated']
+        fail_msg: "index API failed: {{ gold_index.json | default(gold_index) }}"
+        success_msg: "gold-1 indexed with {{ gold_token }}"
+
+    - name: Verify | GOLD | Search the document back
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ elasticsearch_http_port }}/goldidx/_search?q=gold_payload:{{ gold_token }}"
+        status_code: 200
+      register: gold_search
+
+    - name: Verify | GOLD | Assert the indexed payload comes back
+      ansible.builtin.assert:
+        that:
+          - gold_search.json.hits.total.value == 1
+          - gold_search.json.hits.hits | length == 1
+          - gold_search.json.hits.hits[0]._source.gold_payload == gold_token
+        fail_msg: "search did not return the indexed document: {{ gold_search.json | default(gold_search) }}"
+        success_msg: "search returned gold-1 with the expected payload"
+
+    - name: Verify | Restart elasticsearch (survival check)
+      ansible.builtin.service:
+        name: elasticsearch
+        state: restarted
+
+    - name: Verify | Wait for elasticsearch to come back
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ elasticsearch_http_port }}"
+        timeout: 300
+
+    - name: Verify | GOLD | Re-query after restart
+      # the node reopens the port before the index is fully recoverable;
+      # retry through the startup window
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ elasticsearch_http_port }}/goldidx/_search?q=gold_payload:{{ gold_token }}"
+        status_code: 200
+      register: gold_search_after_restart
+      retries: 12
+      delay: 10
+      until:
+        - gold_search_after_restart.status == 200
+        - (gold_search_after_restart.json.hits.total.value | default(0)) == 1
+
+    - name: Verify | GOLD | Assert the indexed document survived the restart
+      ansible.builtin.assert:
+        that:
+          - gold_search_after_restart.json.hits.total.value == 1
+          - gold_search_after_restart.json.hits.hits[0]._source.gold_payload == gold_token
+        fail_msg: "document did not survive the service restart (data dir wiring broken)"
+        success_msg: "document survived the service restart — GOLD acceptance passed"
